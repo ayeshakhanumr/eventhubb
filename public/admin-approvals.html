@@ -1,0 +1,232 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Super Admin Approvals</title>
+  <style>
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;margin:0;padding:24px;background:#f6f7fb}
+    .card{background:#fff;border:1px solid #e5e7eb;border-radius:8px;padding:16px;max-width:840px;margin:0 auto 16px}
+    .row{display:flex;gap:12px;align-items:center}
+    .grid{display:grid;grid-template-columns:1fr auto auto;gap:12px;align-items:center}
+    input,button{padding:10px 12px;border-radius:6px;border:1px solid #d1d5db}
+    button{cursor:pointer;background:#111827;color:#fff;border-color:#111827}
+    button.secondary{background:#fff;color:#111827;border-color:#d1d5db}
+    h1{font-size:20px;margin:0 0 12px}
+    h2{font-size:16px;margin:0 0 10px}
+    .hidden{display:none}
+    .list{display:flex;flex-direction:column;gap:8px}
+    .badge{display:inline-block;border-radius:999px;padding:2px 10px;border:1px solid #d1d5db;font-size:12px}
+    .error{color:#b91c1c}
+    .success{color:#065f46}
+  </style>
+</head>
+<body>
+  <div class="card" id="loginCard">
+    <h1>Super Admin Sign In</h1>
+    <div class="row">
+      <input id="email" type="email" placeholder="Email" style="flex:1">
+      <input id="password" type="password" placeholder="Password" style="flex:1">
+      <button id="loginBtn">Login</button>
+    </div>
+    <div id="loginMsg"></div>
+  </div>
+
+  <div class="card hidden" id="approvalsCard">
+    <div class="row" style="justify-content:space-between">
+      <h1>Admin Approvals</h1>
+      <button id="logoutBtn" class="secondary">Logout</button>
+    </div>
+    <div class="row">
+      <input id="search" placeholder="Search name/email/college" style="flex:1">
+      <button id="refreshBtn" class="secondary">Refresh</button>
+    </div>
+    <div id="stats" class="row" style="margin-top:8px"></div>
+    <h2 style="margin-top:12px">Pending College Admins</h2>
+    <div id="pendingList" class="list"></div>
+    <h2 style="margin-top:16px">All College Admins</h2>
+    <div id="allList" class="list"></div>
+    <div id="actionMsg"></div>
+  </div>
+
+  <script>
+    const apiBase = '/api';
+    const els = {
+      loginCard: document.getElementById('loginCard'),
+      approvalsCard: document.getElementById('approvalsCard'),
+      loginBtn: document.getElementById('loginBtn'),
+      logoutBtn: document.getElementById('logoutBtn'),
+      refreshBtn: document.getElementById('refreshBtn'),
+      email: document.getElementById('email'),
+      password: document.getElementById('password'),
+      loginMsg: document.getElementById('loginMsg'),
+      search: document.getElementById('search'),
+      pendingList: document.getElementById('pendingList'),
+      allList: document.getElementById('allList'),
+      actionMsg: document.getElementById('actionMsg'),
+      stats: document.getElementById('stats')
+    };
+
+    const state = { token: null, user: null, admins: [], pending: [] };
+
+    function setMsg(el, text, type) {
+      el.textContent = text || '';
+      el.className = type || '';
+    }
+    function showApprovals() {
+      els.loginCard.classList.add('hidden');
+      els.approvalsCard.classList.remove('hidden');
+    }
+    function showLogin() {
+      els.approvalsCard.classList.add('hidden');
+      els.loginCard.classList.remove('hidden');
+    }
+    async function login() {
+      setMsg(els.loginMsg, '', '');
+      const body = { email: els.email.value.trim(), password: els.password.value.trim() };
+      const res = await fetch(apiBase + '/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setMsg(els.loginMsg, json.error || 'Login failed', 'error');
+        return;
+      }
+      if (!json.user || json.user.role !== 'super_admin') {
+        setMsg(els.loginMsg, 'Super admin access required', 'error');
+        return;
+      }
+      state.token = json.token;
+      state.user = json.user;
+      localStorage.setItem('token', state.token);
+      loadData();
+      showApprovals();
+    }
+    async function loadStats() {
+      const res = await fetch(apiBase + '/users/stats', {
+        headers: { Authorization: 'Bearer ' + state.token }
+      });
+      const json = await res.json();
+      if (res.ok && json.data) {
+        const d = json.data;
+        els.stats.innerHTML = 'Total Users: ' + d.totalUsers + ' | Students: ' + d.students + ' | College Admins: ' + d.admins + ' | Pending Approvals: ' + d.pendingApprovals;
+      } else {
+        els.stats.textContent = '';
+      }
+    }
+    async function loadAdmins() {
+      const q = els.search.value.trim();
+      const url = apiBase + '/users?role=college_admin' + (q ? '&search=' + encodeURIComponent(q) : '');
+      const res = await fetch(url, { headers: { Authorization: 'Bearer ' + state.token } });
+      const json = await res.json();
+      if (!res.ok) {
+        setMsg(els.actionMsg, json.error || 'Failed to load admins', 'error');
+        return;
+      }
+      const admins = (json.data && json.data.users) ? json.data.users : [];
+      state.admins = admins;
+      state.pending = admins.filter(a => a.approval_status === 'pending');
+      renderLists();
+    }
+    function renderLists() {
+      els.pendingList.innerHTML = '';
+      els.allList.innerHTML = '';
+      state.pending.forEach(a => {
+        const row = document.createElement('div');
+        row.className = 'grid card';
+        const info = document.createElement('div');
+        info.innerHTML = '<b>' + (a.name || '') + '</b><br>' + (a.email || '') + ' • ' + (a.college || '');
+        const approve = document.createElement('button');
+        approve.textContent = 'Approve';
+        approve.onclick = () => updateApproval(a._id, 'approved');
+        const reject = document.createElement('button');
+        reject.className = 'secondary';
+        reject.textContent = 'Reject';
+        reject.onclick = () => updateApproval(a._id, 'rejected');
+        row.appendChild(info);
+        row.appendChild(approve);
+        row.appendChild(reject);
+        els.pendingList.appendChild(row);
+      });
+      state.admins.forEach(a => {
+        const row = document.createElement('div');
+        row.className = 'grid card';
+        const info = document.createElement('div');
+        const badge = document.createElement('span');
+        badge.className = 'badge';
+        badge.textContent = (a.approval_status || '').toUpperCase();
+        info.innerHTML = '<b>' + (a.name || '') + '</b><br>' + (a.email || '') + ' • ' + (a.college || '');
+        const spacer = document.createElement('div');
+        spacer.appendChild(badge);
+        const approve = document.createElement('button');
+        approve.textContent = 'Approve';
+        approve.disabled = a.approval_status === 'approved';
+        approve.onclick = () => updateApproval(a._id, 'approved');
+        const reject = document.createElement('button');
+        reject.className = 'secondary';
+        reject.textContent = 'Reject';
+        reject.disabled = a.approval_status === 'rejected';
+        reject.onclick = () => updateApproval(a._id, 'rejected');
+        row.appendChild(info);
+        row.appendChild(spacer);
+        const actions = document.createElement('div');
+        actions.className = 'row';
+        actions.appendChild(approve);
+        actions.appendChild(reject);
+        row.appendChild(actions);
+        els.allList.appendChild(row);
+      });
+    }
+    async function updateApproval(userId, status) {
+      setMsg(els.actionMsg, '', '');
+      const res = await fetch(apiBase + '/users/' + userId + '/approval', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + state.token },
+        body: JSON.stringify({ approval_status: status })
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setMsg(els.actionMsg, json.error || 'Failed to update approval', 'error');
+        return;
+      }
+      setMsg(els.actionMsg, 'Updated successfully', 'success');
+      await loadAdmins();
+      await loadStats();
+    }
+    async function loadData() {
+      await loadAdmins();
+      await loadStats();
+    }
+    function initFromStorage() {
+      const t = localStorage.getItem('token');
+      if (!t) return;
+      state.token = t;
+      fetch(apiBase + '/auth/profile', { headers: { Authorization: 'Bearer ' + t } })
+        .then(r => r.json())
+        .then(json => {
+          if (json.user && json.user.role === 'super_admin') {
+            state.user = json.user;
+            showApprovals();
+            loadData();
+          } else {
+            localStorage.removeItem('token');
+          }
+        }).catch(() => {});
+    }
+    function logout() {
+      state.token = null;
+      state.user = null;
+      localStorage.removeItem('token');
+      showLogin();
+    }
+    els.loginBtn.onclick = login;
+    els.logoutBtn.onclick = logout;
+    els.refreshBtn.onclick = loadData;
+    els.search.oninput = () => { loadAdmins(); };
+    initFromStorage();
+  </script>
+</body>
+</html>
+
